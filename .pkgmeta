@@ -1,0 +1,7 @@
+package-as: RankReminder
+
+ignore:
+  - .github
+  - .luacheckrc
+  - .gitignore
+  - tools
