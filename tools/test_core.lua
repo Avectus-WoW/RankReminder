@@ -11,7 +11,7 @@ local book = {
 }
 local actions = { [1] = { "spell", 8924 }, [2] = { "spell", 8921 }, [3] = { "spell", 5176 }, [75] = { "spell", 8921 },
     [10] = { "spell", 8946 } }
-local NAMES = { [2893] = "Abolish Poison" } -- spells the client knows the name of but you have not learned
+local NAMES = { [2893] = "Abolish Poison", [9754] = "Swipe" } -- spells the client knows the name of but you have not learned
 local LEVEL = 16
 local CLASS = "DRUID"
 
@@ -37,8 +37,17 @@ _G.C_Spell = {
     GetSpellSubtext = function(id) for _, s in ipairs(book) do if s.id == id then return s.sub end end end,
     PickupSpell = function(id) if not pickupFails then cursor = id end end,
 }
+-- placeEatsUnknown models what happened in game: placing over a rank you no
+-- longer know (Swipe Rank 4 once Rank 5 replaced it) empties the slot and
+-- the cursor instead of swapping.
+local placeEatsUnknown = false
+local function InBook(id) for _, s in ipairs(book) do if s.id == id then return true end end end
 _G.PlaceAction = function(slot)
     local old = actions[slot]
+    if cursor and old and placeEatsUnknown and not InBook(old[2]) then
+        actions[slot], cursor = nil, nil
+        return
+    end
     if cursor then
         actions[slot] = { "spell", cursor }
         cursor = old and old[2] or nil
@@ -225,6 +234,36 @@ check(RR.IsSpellIgnored("Wrath", 1) and RR.IsSpellIgnored("Wrath", 2) and RR.cha
 local before = RR.states[1]
 RR.Request("slots")
 check(RR.states[1] == before, "slot state table is reused, not reallocated")
+
+-- A spell that can't be downranked (only Swipe Rank 5 is in the book; the
+-- other spec's bar still holds Rank 4). The game empties the slot when Rank 5
+-- is placed over it: the run must refill it with Rank 5, not leave it empty.
+book[#book + 1] = { name = "Swipe", sub = "Rank 5", id = 9908, low = false }
+actions[20] = { "spell", 9754 }
+RR.ScanSpellbook(); RR.RefreshSlots()
+check(RR.states[20] and RR.states[20].outdated and RR.states[20].topID == 9908, "Swipe Rank 4 on the bar reads old")
+placeEatsUnknown = true
+RR.UpdateAll()
+placeEatsUnknown = false
+check(actions[20] and actions[20][2] == 9908, "slot the game emptied is refilled with Rank 5 (got "
+    .. tostring(actions[20] and actions[20][2]) .. ")")
+check(cursor == nil, "cursor empty after the refill")
+
+-- And when even the refill can't place it, the player is told which slot.
+local printed = {}
+local realPrint = RR.Print
+RR.Print = function(msg) printed[#printed + 1] = msg end
+actions[20] = { "spell", 9754 }
+RR.RefreshSlots()
+local realPlace = _G.PlaceAction
+_G.PlaceAction = function(slot) if actions[slot] then actions[slot] = nil end cursor = nil end -- eats everything
+RR.UpdateAll()
+_G.PlaceAction = realPlace
+RR.Print = realPrint
+local told = false
+for _, m in ipairs(printed) do if m:find("couldn't be refilled") and m:find("Swipe") then told = true end end
+check(told, "a slot that stays empty is reported by name")
+table.remove(book); actions[20] = nil
 
 print(fails == 0 and "ALL PASSED" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

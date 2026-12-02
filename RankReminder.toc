@@ -2,7 +2,7 @@
 ## Title: RankReminder
 ## Author: Avectus
 ## Notes: Flags action buttons holding an old spell rank, marks ranks you can train, and upranks your bars on demand.
-## Version: 1.0.1
+## Version: 1.0.2
 ## X-Credits: Trainer rank data from talentsforever.com (CC BY 4.0)
 ## IconTexture: Interface\Icons\Spell_ChargePositive
 ## AddonCompartmentFunc: RankReminder_OnAddonCompartmentClick

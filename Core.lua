@@ -644,18 +644,64 @@ local function SwapSlot(slot, st)
     end
 
     PlaceAction(slot)
-    local nowKind, nowID = GetActionInfo(slot)
-    local oldID = CursorSpell()
-    if nowKind == "spell" and Plain(nowID) == newID then
-        -- Placed: the cursor holds the old rank (or nothing).
-        if not GetCursorInfo() then return "ok" end
-        if SameSpell(oldID, st.id, oldFamily) then ClearCursor() return "ok" end
-        return "stuck"
+    -- Judged by the cursor, not the slot: the slot's contents may not read
+    -- back changed in the same frame. The slot is checked afterwards
+    -- (VerifySwapped).
+    local onCursor = CursorSpell()
+    if onCursor == newID then
+        -- Not placed: the new rank came from the spellbook, dropping it loses nothing.
+        ClearCursor()
+        return "skip"
     end
-    -- Not placed: if the cursor still holds the new rank, it came from the
-    -- spellbook and dropping it loses nothing.
-    if oldID == newID then ClearCursor() return "skip" end
-    return GetCursorInfo() and "stuck" or "skip"
+    if not GetCursorInfo() then
+        -- Placed, and the old rank went nowhere (a rank you no longer know,
+        -- like Swipe Rank 4 once Rank 5 replaced it, may not come back onto
+        -- the cursor). VerifySwapped makes sure the slot isn't left empty.
+        return "ok"
+    end
+    if SameSpell(onCursor, st.id, oldFamily) then
+        ClearCursor() -- the old rank, swapped out
+        return "ok"
+    end
+    return "stuck"
+end
+
+-- Puts the highest rank into a slot the swap left empty. Only ever fills an
+-- empty slot, out of combat, with an empty cursor. True when it's there.
+local function Refill(slot, topID, family)
+    if InCombatLockdown() or GetCursorInfo() or GetActionInfo(slot) then return false end
+    PickupSpell(topID)
+    if not SameSpell(CursorSpell(), topID, family) then
+        if GetCursorInfo() then ClearCursor() end
+        return false
+    end
+    PlaceAction(slot)
+    -- Anything left is our own pickup (the slot was empty): drop it.
+    if GetCursorInfo() then ClearCursor() end
+    return true
+end
+
+-- After a run: every slot we swapped must hold a spell. One the game emptied
+-- (seen with a spell that can't be downranked, swapped on the other spec's
+-- bars) gets the highest rank back; if even that fails, the player is told.
+local function VerifySwapped(swapped, attempt)
+    local lost = {}
+    for slot, entry in pairs(swapped) do
+        if GetActionInfo(slot) then
+            swapped[slot] = nil -- holds a spell: fine
+        elseif not (attempt == 1 and Refill(slot, entry.topID, entry.family)) then
+            lost[#lost + 1] = entry.label .. " (" .. RR.SlotLabel(slot) .. ")"
+            swapped[slot] = nil
+        end
+        -- A refilled slot stays in the list and is checked on the next pass.
+    end
+    if attempt == 1 and next(swapped) then
+        C_Timer.After(0.5, function() VerifySwapped(swapped, 2) end)
+    end
+    if #lost > 0 then
+        RR.Print("|cffff5555The game emptied a slot while upranking and it couldn't be refilled:|r "
+            .. table.concat(lost, ", ") .. ". Please put the spell back by hand.")
+    end
 end
 
 function RR.UpdateAll()
@@ -672,6 +718,7 @@ function RR.UpdateAll()
     RR.ScanSpellbook()
     RR.RefreshSlots()
     local count, kept, skipped = 0, 0, 0
+    local swapped = {}
     for slot = 1, RR.MAX_SLOT do
         local st = RR.states[slot]
         if st and st.rawOutdated then
@@ -679,6 +726,8 @@ function RR.UpdateAll()
                 local result = SwapSlot(slot, st)
                 if result == "ok" then
                     count = count + 1
+                    swapped[slot] = { topID = st.topID, family = st.replacedBy or st.name,
+                                      label = st.replacedBy or st.name }
                 elseif result == "skip" then
                     skipped = skipped + 1
                 else
@@ -698,6 +747,8 @@ function RR.UpdateAll()
         msg = msg .. " " .. skipped .. " slot" .. (skipped == 1 and "" or "s") .. " couldn't be changed right now and were left alone; try again in a moment."
     end
     RR.Print(msg)
+    -- A moment later (a slot can read back late), then once more after a refill.
+    if next(swapped) then C_Timer.After(0.5, function() VerifySwapped(swapped, 1) end) end
     RR.Request("slots")
 end
 
@@ -744,8 +795,8 @@ function RR.Debug(query)
     local _, total, withOverlay = ns.DebugButtons(nil)
     local data = ClassData()
     RR.Print(string.format("spec group %d (talent group %s, spec group api %s)", RR.specGroup,
-        tostring(QueryGroup(_G.GetActiveTalentGroup)),
-        tostring(QueryGroup(C_SpecializationInfo and C_SpecializationInfo.GetActiveSpecGroup))))
+        tostring((QueryGroup(_G.GetActiveTalentGroup))),
+        tostring((QueryGroup(C_SpecializationInfo and C_SpecializationInfo.GetActiveSpecGroup)))))
     RR.Print(string.format("level %d, spec %d, %d spells known, %d bar slots with spells (%d old), %d buttons tracked (%d with overlay), class data %s",
         RR.playerLevel, RR.SpecGroup(), nFam, nSlots, nOld, total, withOverlay, data and "loaded" or "MISSING"))
     if not query or query == "" then return end
@@ -779,9 +830,28 @@ function RR.Debug(query)
         RR.Print(string.format("  replaced by: %s (id %d, level %d)%s", SpellName(rep[1]) or "?", rep[1], rep[2],
             RR.familyOfID[rep[1]] and " - known" or ""))
     end
+    -- The raw spellbook entries with this name: how the client lists the
+    -- spell's ranks (one entry per rank, or one that tracks the top rank).
+    for line = 1, (C_SpellBook.GetNumSpellBookSkillLines() or 0) do
+        local li = C_SpellBook.GetSpellBookSkillLineInfo(line)
+        if li then
+            for slot = li.itemIndexOffset + 1, li.itemIndexOffset + li.numSpellBookItems do
+                local info = C_SpellBook.GetSpellBookItemInfo(slot, PLAYER)
+                if info and Plain(info.name, "string") == fam.name then
+                    RR.Print(string.format("  book %d%s: actionID %s spellID %s '%s' type %s lowRank=%s",
+                        slot, li.offSpecID and " (off spec)" or "", tostring((Plain(info.actionID))),
+                        tostring((Plain(info.spellID))), tostring((Plain(info.subName, "string")) or ""),
+                        tostring(info.itemType), tostring(IsLowRank and IsLowRank(slot, PLAYER))))
+                end
+            end
+        end
+    end
     for slot = 1, RR.MAX_SLOT do
         local st = RR.states[slot]
         if st and st.name == fam.name then
+            local cs, cbank = C_SpellBook.FindSpellBookSlotForSpell(st.id)
+            RR.Print(string.format("  slot %d holds id %d: in spellbook %s", slot, st.id,
+                cs and (tostring(cs) .. (cbank == PLAYER and "" or " (other bank)")) or "no"))
             RR.Print(string.format("  slot %d (%s): id %d rank %s outdated=%s ignored=%s/%s",
                 slot, RR.SlotLabel(slot), st.id, tostring(st.rank), tostring(st.rawOutdated),
                 tostring(st.ignoredSpell), tostring(st.ignoredSlot)))
