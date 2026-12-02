@@ -23,15 +23,30 @@ _G.issecretvalue = function() return false end
 _G.UnitLevel = function() return LEVEL end
 _G.UnitClass = function() return "Druid", CLASS end
 _G.InCombatLockdown = function() return false end
-_G.GetCursorInfo = function() return nil end
-_G.ClearCursor = function() end
+-- Cursor: holds a spell ID or nothing. PlaceAction swaps like the game does:
+-- the cursor's spell goes in and the slot's old action comes out onto it.
+-- pickupFails / emptyPlacePicksUp model the worst case (spellbook mid-change
+-- after a spec switch): the pickup does nothing and placing with an empty
+-- cursor lifts the slot's spell off the bar.
 local cursor
+local pickupFails, emptyPlacePicksUp = false, false
+_G.GetCursorInfo = function() if cursor then return "spell", 1, 0, cursor end end
+_G.ClearCursor = function() cursor = nil end
 _G.C_Spell = {
     GetSpellName = function(id) for _, s in ipairs(book) do if s.id == id then return s.name end end return NAMES[id] end,
     GetSpellSubtext = function(id) for _, s in ipairs(book) do if s.id == id then return s.sub end end end,
-    PickupSpell = function(id) cursor = id end,
+    PickupSpell = function(id) if not pickupFails then cursor = id end end,
 }
-_G.PlaceAction = function(slot) actions[slot] = { "spell", cursor } end
+_G.PlaceAction = function(slot)
+    local old = actions[slot]
+    if cursor then
+        actions[slot] = { "spell", cursor }
+        cursor = old and old[2] or nil
+    elseif emptyPlacePicksUp and old then
+        actions[slot] = nil
+        cursor = old[2]
+    end
+end
 _G.C_SpellBook = {
     GetNumSpellBookSkillLines = function() return 1 end,
     GetSpellBookSkillLineInfo = function() return { itemIndexOffset = 0, numSpellBookItems = #book } end,
@@ -105,8 +120,25 @@ check(not RR.states[1].trainRank and not RR.states[75].outdated, "ignore spell c
 RR.SetSpellIgnored("Moonfire", false)
 RR.SetSlotIgnored(2, "Moonfire", false)
 
+-- A failed pickup (spec switch, spellbook mid-change) must never take a
+-- spell off the bar, even if placing with an empty cursor lifts it.
+pickupFails, emptyPlacePicksUp = true, true
+RR.UpdateAll()
+check(actions[2] and actions[2][2] == 8921 and actions[75] and actions[75][2] == 8921,
+    "failed pickup: old ranks stay on the bar (nothing deleted)")
+check(cursor == nil, "failed pickup: cursor left empty")
+pickupFails, emptyPlacePicksUp = false, false
+
+-- A slot that changed since the scan is left alone.
+RR.RefreshSlots()
+actions[2] = { "spell", 5176 } -- the bar addon swapped it after the read
+RR.UpdateAll()
+check(actions[2][2] == 5176, "a slot holding another spell now is skipped, not overwritten")
+actions[2] = { "spell", 8921 }
+
 -- Update all upranks slots 2 and 75 (including the inactive form page)
 RR.UpdateAll()
+check(cursor == nil, "update all leaves the cursor empty")
 check(actions[2][2] == 8924 and actions[75][2] == 8924, "update all upranks slot 2 and paged slot 75")
 check(actions[1][2] == 8924 and actions[3][2] == 5176, "update all leaves current ranks alone")
 

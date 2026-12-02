@@ -603,6 +603,60 @@ end
 -------------------------------------------------------------------------------
 local pendingUpdate = false
 local PickupSpell = C_Spell.PickupSpell or _G.PickupSpell
+local GetSpellName = C_Spell.GetSpellName
+
+-- The spell ID on the cursor, or nil when it holds anything else.
+local function CursorSpell()
+    local kind, _, _, id = GetCursorInfo()
+    if kind ~= "spell" then return nil end
+    return Plain(id)
+end
+
+-- Is `id` this spell, or another rank of it (same family or same name)?
+local function SameSpell(id, wantID, wantFamily)
+    if not id then return false end
+    if id == wantID then return true end
+    local fam = RR.familyOfID[id] or GetSpellName(id)
+    return fam ~= nil and fam == wantFamily
+end
+
+-- Swaps one slot's old rank for the highest one. Every step is checked, and
+-- the cursor is only cleared when it holds what we expect: never a spell the
+-- slot had that we didn't mean to take off. Returns "ok", "skip" (nothing
+-- changed) or "stuck" (something unexpected is left on the cursor).
+local function SwapSlot(slot, st)
+    -- The slot must still hold exactly the spell the scan saw.
+    local kind, id = GetActionInfo(slot)
+    if kind ~= "spell" or Plain(id) ~= st.id then return "skip" end
+
+    -- The new spell's family: a replacing spell (Abolish Poison) has its own.
+    local newFamily = st.replacedBy or st.name
+    local oldFamily = RR.familyOfID[st.id] or st.name
+
+    PickupSpell(st.topID)
+    local newID = CursorSpell()
+    if not SameSpell(newID, st.topID, newFamily) then
+        -- The pickup failed (spellbook mid-change, e.g. right after a spec
+        -- switch). Nothing was taken off the bar; the cursor was empty before
+        -- (UpdateAll checks), so whatever is on it now came from the pickup.
+        if GetCursorInfo() then ClearCursor() end
+        return "skip"
+    end
+
+    PlaceAction(slot)
+    local nowKind, nowID = GetActionInfo(slot)
+    local oldID = CursorSpell()
+    if nowKind == "spell" and Plain(nowID) == newID then
+        -- Placed: the cursor holds the old rank (or nothing).
+        if not GetCursorInfo() then return "ok" end
+        if SameSpell(oldID, st.id, oldFamily) then ClearCursor() return "ok" end
+        return "stuck"
+    end
+    -- Not placed: if the cursor still holds the new rank, it came from the
+    -- spellbook and dropping it loses nothing.
+    if oldID == newID then ClearCursor() return "skip" end
+    return GetCursorInfo() and "stuck" or "skip"
+end
 
 function RR.UpdateAll()
     if InCombatLockdown() then
@@ -617,15 +671,22 @@ function RR.UpdateAll()
     pendingUpdate = false
     RR.ScanSpellbook()
     RR.RefreshSlots()
-    local count, kept = 0, 0
+    local count, kept, skipped = 0, 0, 0
     for slot = 1, RR.MAX_SLOT do
         local st = RR.states[slot]
         if st and st.rawOutdated then
             if st.outdated and st.topID then
-                PickupSpell(st.topID)
-                PlaceAction(slot)
-                ClearCursor()
-                count = count + 1
+                local result = SwapSlot(slot, st)
+                if result == "ok" then
+                    count = count + 1
+                elseif result == "skip" then
+                    skipped = skipped + 1
+                else
+                    -- Never clear something we can't account for: stop and
+                    -- leave it on the cursor for the player to place.
+                    RR.Print("Stopped at " .. RR.SlotLabel(slot) .. ": your cursor holds something unexpected. Place it on a bar, then try again.")
+                    break
+                end
             else
                 kept = kept + 1
             end
@@ -633,6 +694,9 @@ function RR.UpdateAll()
     end
     local msg = count == 1 and "Upranked 1 action slot." or ("Upranked " .. count .. " action slots.")
     if kept > 0 then msg = msg .. " (" .. kept .. " ignored slot" .. (kept == 1 and "" or "s") .. " left as is.)" end
+    if skipped > 0 then
+        msg = msg .. " " .. skipped .. " slot" .. (skipped == 1 and "" or "s") .. " couldn't be changed right now and were left alone; try again in a moment."
+    end
     RR.Print(msg)
     RR.Request("slots")
 end
