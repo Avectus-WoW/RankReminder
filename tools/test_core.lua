@@ -265,5 +265,14 @@ for _, m in ipairs(printed) do if m:find("couldn't be refilled") and m:find("Swi
 check(told, "a slot that stays empty is reported by name")
 table.remove(book); actions[20] = nil
 
+-- Ahn'Qiraj book ranks: Starfire 7 (25298) is never trainable, even when the
+-- spellbook lists it as a future spell.
+check(ns.RankData.DRUID["Starfire"][7][3] == 1, "Starfire Rank 7 is flagged book-only")
+RR.families["Starfire"] = { name = "Starfire", ranks = { [6] = 9876 }, future = { [7] = 60 }, topID = 9876, topRank = 6 }
+LEVEL = 60; RR.playerLevel = 60; RR.UpdateAllTrainable()
+local sf = RR.families["Starfire"]
+check(sf.trainRank == nil and sf.nextRank == nil, "Starfire 7 (AQ book) is not trainable at 60, future spell or not")
+RR.families["Starfire"] = nil; LEVEL = 16; RR.playerLevel = 16; RR.UpdateAllTrainable()
+
 print(fails == 0 and "ALL PASSED" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

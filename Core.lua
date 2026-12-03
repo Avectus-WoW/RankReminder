@@ -318,8 +318,11 @@ local function MergedRanks(fam)
             if r > top and not e[3] then merged[r] = e[1] end
         end
     end
+    -- The spellbook can list book-only ranks (Ahn'Qiraj tomes) as future spells
+    -- too; the data's not-sold flag wins over it.
     for r, lvl in pairs(fam.future) do
-        if lvl and r > top then merged[r] = lvl end
+        local e = data and data[r]
+        if lvl and r > top and not (e and e[3]) then merged[r] = lvl end
     end
     local seen = RR.char and RR.char.trainer[fam.name]
     if seen then
